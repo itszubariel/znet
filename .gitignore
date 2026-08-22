@@ -1,0 +1,17 @@
+/target
+Cargo.lock
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+*.o
+*.so
+*.dylib
+*.dll
+/frontend/dist/
+/frontend/pkg/
