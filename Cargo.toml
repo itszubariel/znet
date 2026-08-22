@@ -1,0 +1,37 @@
+[package]
+name = "znet"
+version = "1.0.0"
+edition = "2021"
+description = "Local network device scanner and live visualizer"
+license = "MIT"
+repository = "https://github.com/zubariel/znet"
+readme = "README.md"
+keywords = ["network", "scanner", "arp", "dashboard"]
+categories = ["command-line-utilities", "network-programming"]
+
+[[bin]]
+name = "znet"
+path = "src/main.rs"
+
+[workspace]
+members = [".", "znet-types", "frontend"]
+resolver = "2"
+
+[dependencies]
+pnet = "0.35"
+rusqlite = { version = "0.31", features = ["bundled"] }
+axum = { version = "0.7", features = ["ws"] }
+tokio = { version = "1", features = ["full"] }
+clap = { version = "4", features = ["derive"] }
+comfy-table = "7"
+dns-lookup = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+tower-http = { version = "0.5", features = ["fs"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+once_cell = "1"
+futures-util = "0.3"
+dirs = "5"
+znet-types = { path = "znet-types" }
