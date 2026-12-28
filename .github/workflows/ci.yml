@@ -27,3 +27,14 @@ jobs:
           echo "LIB=$env:TEMP\npcap-sdk\Lib/x64" >> $env:GITHUB_ENV
       - name: Test
         run: cargo test
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Check
+        run: cargo check -p znet-frontend --target wasm32-unknown-unknown
