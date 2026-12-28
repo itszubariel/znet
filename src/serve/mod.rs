@@ -3,8 +3,8 @@ pub mod tracker;
 
 use axum::{
     extract::{ Query, State, WebSocketUpgrade, ws::{ Message, WebSocket } },
-    http::StatusCode,
-    response::Response,
+    http::{ header, HeaderMap, StatusCode },
+    response::{ IntoResponse, Response },
     routing::get,
     Router,
     Json,
@@ -190,10 +190,27 @@ async fn get_events(
     state.lock().db.get_events(mac.as_deref(), limit).map(Json).map_err(internal_error)
 }
 
+pub fn is_same_origin(headers: &HeaderMap) -> bool {
+    let Some(origin) = headers.get(header::ORIGIN) else {
+        return true;
+    };
+    let origin_host = origin
+        .to_str()
+        .ok()
+        .and_then(|o| o.split_once("://"))
+        .map(|(_, host)| host);
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+    origin_host.is_some() && origin_host == host
+}
+
 async fn ws_handler(
     ws: WebSocketUpgrade,
+    headers: HeaderMap,
     State(state): State<AppState>
 ) -> Response {
+    if !is_same_origin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     ws.on_upgrade(|socket| handle_ws(socket, state))
 }
 
