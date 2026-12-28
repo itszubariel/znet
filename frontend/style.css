@@ -45,6 +45,15 @@ header h1 {
 .dot.on {
   background: #3fb950;
 }
+.err {
+  padding: 10px 24px;
+  font-size: 12px;
+  line-height: 1.5;
+  background: #2d1215;
+  color: #ff938a;
+  border-bottom: 1px solid #5c2328;
+  white-space: pre-line;
+}
 .main {
   display: flex;
   flex: 1;

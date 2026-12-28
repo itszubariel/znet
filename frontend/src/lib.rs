@@ -373,6 +373,9 @@ fn app() -> Html {
                     <span>{status_text}</span>
                 </span>
             </header>
+            if let Some(error) = &state.error {
+                <div class="err" role="alert">{"Scan failed: "}{error}</div>
+            }
             <div class="main">
                 <div class="gp">
                     <canvas ref={canvas}></canvas>
