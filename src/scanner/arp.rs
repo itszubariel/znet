@@ -2,7 +2,6 @@ use pnet::datalink::{ self, Config, DataLinkSender, DataLinkReceiver };
 use pnet::packet::arp::{ ArpHardwareTypes, ArpOperations, ArpPacket, MutableArpPacket };
 use pnet::packet::ethernet::{ EtherTypes, EthernetPacket, MutableEthernetPacket };
 use pnet::packet::Packet as PnetPacket;
-use pnet::packet::MutablePacket as PnetMutablePacket;
 use pnet::util::MacAddr;
 use std::net::Ipv4Addr;
 use std::time::{ Duration, Instant };
@@ -38,7 +37,6 @@ pub fn build_arp_request(sender_mac: MacAddr, sender_ip: Ipv4Addr, target_ip: Ip
     ethernet.set_source(sender_mac);
     ethernet.set_ethertype(EtherTypes::Arp);
 
-    let _payload = ethernet.payload_mut();
     let mut arp_buf = [0u8; 28];
     let mut arp = MutableArpPacket::new(&mut arp_buf).unwrap();
 
@@ -72,6 +70,18 @@ pub fn ip_to_range(ip: Ipv4Addr, netmask: u32) -> Vec<Ipv4Addr> {
         current += 1;
     }
     ips
+}
+
+pub fn parse_arp_reply(packet: &[u8]) -> Option<(Ipv4Addr, MacAddr)> {
+    let eth = EthernetPacket::new(packet)?;
+    if eth.get_ethertype() != EtherTypes::Arp {
+        return None;
+    }
+    let arp = ArpPacket::new(eth.payload())?;
+    if arp.get_operation() != ArpOperations::Reply {
+        return None;
+    }
+    Some((arp.get_sender_proto_addr(), arp.get_sender_hw_addr()))
 }
 
 pub fn scan(vendor_lookup: &VendorLookup) -> Result<ScanResult, String> {
@@ -184,9 +194,4 @@ pub fn scan(vendor_lookup: &VendorLookup) -> Result<ScanResult, String> {
         subnet: format!("{}/{}", local_ip, netmask.count_ones()),
         devices,
     })
-}
-
-pub fn get_local_ip_and_interface() -> Option<(String, String)> {
-    let (iface, ip, netmask) = get_interface_info()?;
-    Some((ip.to_string(), format!("{}/{}", iface.name, netmask.count_ones())))
 }

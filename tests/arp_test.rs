@@ -1,5 +1,5 @@
 use std::net::Ipv4Addr;
-use znet::scanner::arp::{ build_arp_request, ip_to_range };
+use znet::scanner::arp::{ build_arp_request, ip_to_range, parse_arp_reply };
 
 #[test]
 fn build_arp_request_length() {
@@ -136,4 +136,20 @@ fn arp_request_different_ips() {
     let pkt1 = build_arp_request(mac, Ipv4Addr::new(10, 0, 0, 1), Ipv4Addr::new(10, 0, 0, 2));
     let pkt2 = build_arp_request(mac, Ipv4Addr::new(10, 0, 0, 1), Ipv4Addr::new(10, 0, 0, 99));
     assert_ne!(&pkt1[38..42], &pkt2[38..42]);
+}
+
+#[test]
+fn parse_arp_reply_accepts_only_replies() {
+    let mac = pnet::util::MacAddr::new(0x00, 0x11, 0x22, 0x33, 0x44, 0x55);
+    let ip = Ipv4Addr::new(10, 0, 0, 7);
+    let mut packet = build_arp_request(mac, ip, Ipv4Addr::new(10, 0, 0, 1));
+    assert_eq!(parse_arp_reply(&packet), None);
+
+    packet[21] = 2;
+    assert_eq!(parse_arp_reply(&packet), Some((ip, mac)));
+    assert_eq!(parse_arp_reply(&packet[..30]), None);
+    assert_eq!(parse_arp_reply(&[]), None);
+
+    packet[12] = 0x86;
+    assert_eq!(parse_arp_reply(&packet), None);
 }
