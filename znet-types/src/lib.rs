@@ -28,7 +28,18 @@ pub struct DeviceRecord {
     pub last_seen: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl From<DeviceRecord> for Device {
+    fn from(record: DeviceRecord) -> Self {
+        Device {
+            ip: record.ip,
+            mac: record.mac,
+            hostname: record.hostname,
+            vendor: record.vendor,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DeviceEvent {
     pub mac: String,
     pub ip: String,
@@ -36,6 +47,25 @@ pub struct DeviceEvent {
     pub vendor: String,
     pub event_type: String,
     pub timestamp: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum ServerMessage {
+    Snapshot {
+        devices: Vec<Device>,
+        events: Vec<DeviceEvent>,
+        error: Option<String>,
+    },
+    Devices {
+        devices: Vec<Device>,
+    },
+    Event {
+        event: DeviceEvent,
+    },
+    Error {
+        message: String,
+    },
 }
 
 pub fn ip_sort_key(ip: &str) -> Option<Ipv4Addr> {
