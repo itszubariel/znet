@@ -10,6 +10,7 @@ use super::hostname::resolve_hostname;
 use super::types::{ Device, ScanResult };
 use super::vendor::VendorLookup;
 
+const MIN_PREFIX: u8 = 16;
 const VIRTUAL_PREFIXES: [&str; 10] = [
     "docker",
     "br-",
@@ -139,8 +140,21 @@ fn privilege_hint() -> &'static str {
 
 pub fn scan(vendor_lookup: &VendorLookup) -> Result<ScanResult, String> {
     let Target { iface, mac: local_mac, ip: local_ip, prefix } = select_target()?;
+    if prefix < MIN_PREFIX {
+        return Err(
+            format!(
+                "Network {}/{} on {} is too large to scan (limit is /{})",
+                local_ip,
+                prefix,
+                iface.name,
+                MIN_PREFIX
+            )
+        );
+    }
+
     let netmask = u32::MAX << (32 - prefix);
 
+    let network = Ipv4Addr::from(u32::from(local_ip) & netmask);
     let target_ips = ip_to_range(local_ip, netmask);
     let target_count = target_ips.len();
 
@@ -232,7 +246,7 @@ pub fn scan(vendor_lookup: &VendorLookup) -> Result<ScanResult, String> {
 
     Ok(ScanResult {
         interface: iface.name,
-        subnet: format!("{}/{}", local_ip, netmask.count_ones()),
+        subnet: format!("{}/{}", network, prefix),
         devices,
     })
 }
