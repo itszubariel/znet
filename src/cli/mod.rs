@@ -1,5 +1,6 @@
 pub mod table;
 
+use std::net::IpAddr;
 use std::path::PathBuf;
 
 use crate::scanner;
@@ -16,11 +17,11 @@ pub fn run_scan(interface: Option<&str>, json: bool) {
     }
 }
 
-pub async fn run_serve(port: u16, interval: u64, interface: Option<String>) {
+pub async fn run_serve(host: IpAddr, port: u16, interval: u64, interface: Option<String>) {
     let db_path = data_dir().unwrap_or_else(|e| fail(&e)).join("znet.db");
     tracing::info!("Database: {}", db_path.display());
 
-    if let Err(e) = crate::serve::run(port, interval, interface, db_path).await {
+    if let Err(e) = crate::serve::run(host, port, interval, interface, db_path).await {
         fail(&e);
     }
 }

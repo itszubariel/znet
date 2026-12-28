@@ -11,7 +11,7 @@ use axum::{
 };
 use futures_util::{ SinkExt, StreamExt };
 use serde::Deserialize;
-use std::net::SocketAddr;
+use std::net::{ IpAddr, SocketAddr };
 use std::path::PathBuf;
 use std::sync::{ Arc, Mutex, MutexGuard };
 use std::time::Duration;
@@ -130,6 +130,7 @@ pub fn router(state: AppState) -> Router {
 }
 
 pub async fn run(
+    host: IpAddr,
     port: u16,
     scan_interval: u64,
     interface: Option<String>,
@@ -137,11 +138,14 @@ pub async fn run(
 ) -> Result<(), String> {
     let state = AppState::new(Database::open(&db_path)?)?;
 
-    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    let addr = SocketAddr::new(host, port);
     let listener = tokio::net::TcpListener
         ::bind(addr).await
         .map_err(|e| format!("Failed to bind {}: {}", addr, e))?;
-    tracing::info!("Dashboard at http://localhost:{}", port);
+    tracing::info!("Dashboard at http://{}", addr);
+    if !host.is_loopback() {
+        tracing::warn!("Listening on {}: anyone who can reach it can view the dashboard", addr);
+    }
 
     tokio::spawn(run_scan_loop(state.clone(), interface, Duration::from_secs(scan_interval)));
 

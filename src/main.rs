@@ -1,3 +1,5 @@
+use std::net::{ IpAddr, Ipv4Addr };
+
 use clap::{ Parser, Subcommand };
 
 use znet::cli;
@@ -20,6 +22,12 @@ enum Commands {
     },
     #[command(about = "Run continuous scan loop and serve live web dashboard")]
     Serve {
+        #[arg(
+            long,
+            default_value_t = IpAddr::V4(Ipv4Addr::LOCALHOST),
+            help = "Address to listen on; 0.0.0.0 exposes the dashboard to the whole network"
+        )]
+        host: IpAddr,
         #[arg(long, default_value_t = 3000, help = "Dashboard port")]
         port: u16,
         #[arg(
@@ -49,8 +57,8 @@ async fn main() {
 
     match Cli::parse().command {
         Commands::Scan { interface, json } => cli::run_scan(interface.as_deref(), json),
-        Commands::Serve { port, interval, interface } => {
-            cli::run_serve(port, interval, interface).await;
+        Commands::Serve { host, port, interval, interface } => {
+            cli::run_serve(host, port, interval, interface).await;
         }
     }
 }
