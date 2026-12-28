@@ -1,16 +1,22 @@
-use pnet::datalink::{ self, Config, DataLinkSender, DataLinkReceiver, NetworkInterface };
+use pnet::datalink::{ self, Channel, Config, DataLinkReceiver, NetworkInterface };
 use pnet::packet::arp::{ ArpHardwareTypes, ArpOperations, ArpPacket, MutableArpPacket };
 use pnet::packet::ethernet::{ EtherTypes, EthernetPacket, MutableEthernetPacket };
 use pnet::packet::Packet as PnetPacket;
 use pnet::util::MacAddr;
+use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::net::{ IpAddr, Ipv4Addr, UdpSocket };
+use std::sync::mpsc;
 use std::time::{ Duration, Instant };
 
-use super::hostname::resolve_hostname;
+use super::hostname::resolve_hostnames;
 use super::types::{ Device, ScanResult };
 use super::vendor::VendorLookup;
 
 const MIN_PREFIX: u8 = 16;
+const REPLY_WAIT: Duration = Duration::from_secs(2);
+const READ_TIMEOUT: Duration = Duration::from_millis(200);
+const HOSTNAME_TIMEOUT: Duration = Duration::from_secs(3);
 const VIRTUAL_PREFIXES: [&str; 10] = [
     "docker",
     "br-",
@@ -126,6 +132,37 @@ pub fn parse_arp_reply(packet: &[u8]) -> Option<(Ipv4Addr, MacAddr)> {
     Some((arp.get_sender_proto_addr(), arp.get_sender_hw_addr()))
 }
 
+fn read_replies(
+    mut rx: Box<dyn DataLinkReceiver>,
+    replies: mpsc::Sender<Result<(Ipv4Addr, MacAddr), String>>,
+    stop: mpsc::Receiver<()>
+) {
+    while stop.try_recv() == Err(mpsc::TryRecvError::Empty) {
+        let message = match rx.next() {
+            Ok(packet) =>
+                match parse_arp_reply(packet) {
+                    Some(reply) => Ok(reply),
+                    None => {
+                        continue;
+                    }
+                }
+            Err(e) if
+                matches!(
+                    e.kind(),
+                    ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted
+                )
+            => {
+                continue;
+            }
+            Err(e) => Err(e.to_string()),
+        };
+        let failed = message.is_err();
+        if replies.send(message).is_err() || failed {
+            break;
+        }
+    }
+}
+
 fn privilege_hint() -> &'static str {
     if cfg!(target_os = "linux") {
         "Try: sudo setcap cap_net_raw+ep $(which znet)\n       Or run with: sudo znet scan"
@@ -153,22 +190,17 @@ pub fn scan(vendor_lookup: &VendorLookup) -> Result<ScanResult, String> {
     }
 
     let netmask = u32::MAX << (32 - prefix);
-
     let network = Ipv4Addr::from(u32::from(local_ip) & netmask);
     let target_ips = ip_to_range(local_ip, netmask);
-    let target_count = target_ips.len();
 
-    tracing::info!("Scanning {} targets on {} ({})", target_count, iface.name, local_ip);
+    tracing::info!("Scanning {} targets on {} ({})", target_ips.len(), iface.name, local_ip);
 
     let config = Config {
-        read_timeout: Some(Duration::from_secs(3)),
+        read_timeout: Some(READ_TIMEOUT),
         ..Default::default()
     };
-
-    let (mut tx, mut rx): (Box<dyn DataLinkSender>, Box<dyn DataLinkReceiver>) = match
-        datalink::channel(&iface, config)
-    {
-        Ok(datalink::Channel::Ethernet(tx, rx)) => (tx, rx),
+    let (mut tx, rx) = match datalink::channel(&iface, config) {
+        Ok(Channel::Ethernet(tx, rx)) => (tx, rx),
         Ok(_) => {
             return Err("Unsupported channel type".to_string());
         }
@@ -177,6 +209,10 @@ pub fn scan(vendor_lookup: &VendorLookup) -> Result<ScanResult, String> {
         }
     };
 
+    let (reply_tx, reply_rx) = mpsc::channel();
+    let (_stop_guard, stop_rx) = mpsc::channel();
+    std::thread::spawn(move || read_replies(rx, reply_tx, stop_rx));
+
     for target_ip in &target_ips {
         let packet = build_arp_request(local_mac, local_ip, *target_ip);
         if let Some(Err(e)) = tx.send_to(&packet, None) {
@@ -184,69 +220,46 @@ pub fn scan(vendor_lookup: &VendorLookup) -> Result<ScanResult, String> {
         }
     }
 
-    let mut devices: Vec<Device> = Vec::new();
-    let mut seen_macs = std::collections::HashSet::new();
-    let deadline = Instant::now() + Duration::from_secs(3);
-
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            break;
+    let mut found: BTreeMap<MacAddr, Ipv4Addr> = BTreeMap::new();
+    let deadline = Instant::now() + REPLY_WAIT;
+    while
+        let Ok(reply) = reply_rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+    {
+        let (ip, mac) = reply.map_err(|e| format!("Failed to read from {}: {}", iface.name, e))?;
+        if mac == local_mac || ip == local_ip || (u32::from(ip) & netmask) != u32::from(network) {
+            continue;
         }
-        match rx.next() {
-            Ok(packet) => {
-                if packet.len() < 42 {
-                    continue;
-                }
-                let eth = match EthernetPacket::new(packet) {
-                    Some(e) => e,
-                    None => {
-                        continue;
-                    }
-                };
-                if eth.get_ethertype() != EtherTypes::Arp {
-                    continue;
-                }
-                let arp = match ArpPacket::new(eth.payload()) {
-                    Some(a) => a,
-                    None => {
-                        continue;
-                    }
-                };
-                if arp.get_operation() != ArpOperations::Reply {
-                    continue;
-                }
-                let mac = arp.get_sender_hw_addr().to_string();
-                if seen_macs.contains(&mac) {
-                    continue;
-                }
-                seen_macs.insert(mac.clone());
-
-                let ip = arp.get_sender_proto_addr().to_string();
-                let hostname = resolve_hostname(&ip);
-                let vendor = vendor_lookup.lookup(&mac);
-
-                tracing::info!("Found: {} ({}) - {} [{}]", ip, mac, hostname, vendor);
-
-                devices.push(Device {
-                    ip,
-                    mac,
-                    hostname,
-                    vendor,
-                });
-            }
-            Err(e) => {
-                tracing::debug!("Read error (likely timeout): {}", e);
-                break;
-            }
-        }
+        found
+            .entry(mac)
+            .and_modify(|known| {
+                *known = ip.min(*known);
+            })
+            .or_insert(ip);
     }
+
+    let ips = found.values().map(Ipv4Addr::to_string).collect();
+    let mut hostnames = resolve_hostnames(ips, HOSTNAME_TIMEOUT);
+    let mut devices: Vec<(Ipv4Addr, Device)> = found
+        .into_iter()
+        .map(|(mac, addr)| {
+            let ip = addr.to_string();
+            let mac = mac.to_string();
+            let hostname = hostnames.remove(&ip).unwrap_or_else(|| "Unknown".to_string());
+            let vendor = vendor_lookup.lookup(&mac);
+            tracing::debug!("Found: {} ({}) - {} [{}]", ip, mac, hostname, vendor);
+            (addr, Device { ip, mac, hostname, vendor })
+        })
+        .collect();
+    devices.sort_by_key(|(addr, _)| *addr);
 
     tracing::info!("Scan complete: {} devices found", devices.len());
 
     Ok(ScanResult {
         interface: iface.name,
         subnet: format!("{}/{}", network, prefix),
-        devices,
+        devices: devices
+            .into_iter()
+            .map(|(_, device)| device)
+            .collect(),
     })
 }
