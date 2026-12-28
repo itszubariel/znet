@@ -2,7 +2,7 @@
 
 All notable changes to znet will be documented in this file.
 
-## [1.1.0]
+## [1.1.0] - 2026-12-28
 
 ### Added
 
