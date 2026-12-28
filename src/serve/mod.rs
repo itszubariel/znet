@@ -1,11 +1,12 @@
 use axum::{
-    extract::{ State, ws::{ Message, WebSocket } },
+    extract::{ Query, State, ws::{ Message, WebSocket } },
     http::StatusCode,
     routing::get,
     Router,
     Json,
 };
 use futures_util::{ SinkExt, StreamExt };
+use serde::Deserialize;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{ Arc, Mutex };
@@ -14,6 +15,9 @@ use tower_http::services::{ ServeDir, ServeFile };
 
 use crate::db::Database;
 use crate::scanner::types::{ Device, DeviceEvent, DeviceRecord };
+
+const DEFAULT_EVENTS: usize = 100;
+const MAX_EVENTS: usize = 1000;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -154,18 +158,20 @@ async fn get_devices(State(state): State<AppState>) -> Result<Json<Vec<DeviceRec
         })
 }
 
+#[derive(Deserialize)]
+struct EventQuery {
+    mac: Option<String>,
+    limit: Option<usize>,
+}
+
 async fn get_events(
     State(state): State<AppState>,
-    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>
+    Query(query): Query<EventQuery>
 ) -> Result<Json<Vec<DeviceEvent>>, StatusCode> {
-    let mac = params.get("mac").map(|s| s.as_str());
-    let limit = params
-        .get("limit")
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(100);
-
+    let mac = query.mac.map(|m| m.to_lowercase());
+    let limit = query.limit.unwrap_or(DEFAULT_EVENTS).min(MAX_EVENTS);
     let db = state.db.lock().unwrap();
-    db.get_events(mac, limit)
+    db.get_events(mac.as_deref(), limit)
         .map(Json)
         .map_err(|e| {
             tracing::error!("get_events: {}", e);
