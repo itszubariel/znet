@@ -97,3 +97,9 @@ fn csv_with_blank_lines() {
     let v = VendorLookup::from_oui_csv(csv);
     assert_eq!(v.lookup("AA:AA:AA:00:00:01"), "Foo Inc");
 }
+
+#[test]
+fn lookup_org_name_with_escaped_quotes() {
+    let v = VendorLookup::from_oui_csv("MA-L,388A21,\"UAB \"\"Teltonika Telematics\"\"\",Vilnius\n");
+    assert_eq!(v.lookup("38:8A:21:00:00:01"), "UAB \"Teltonika Telematics\"");
+}
