@@ -4,7 +4,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{ CanvasRenderingContext2d, HtmlCanvasElement, MessageEvent, WebSocket };
 use yew::prelude::*;
-use chrono::Timelike;
+use chrono::{ DateTime, Local, Utc };
 
 use znet_types::DeviceEvent;
 
@@ -186,6 +186,16 @@ impl GraphState {
         v.sort_by(|a, b| a.1.cmp(b.1));
         v
     }
+}
+
+fn format_time(timestamp: DateTime<Utc>) -> String {
+    let local = timestamp.with_timezone(&Local);
+    let format = if local.date_naive() == Local::now().date_naive() {
+        "%H:%M:%S"
+    } else {
+        "%b %d %H:%M"
+    };
+    local.format(format).to_string()
 }
 
 #[function_component(App)]
@@ -425,10 +435,7 @@ fn app() -> Html {
                     <div class="em">{"no events yet"}</div>
                 } else {
                     { for event_list.into_iter().map(|ev| {
-                        let ts = {
-                            let dt = ev.timestamp;
-                            format!("{:02}:{:02}:{:02}", dt.hour(), dt.minute(), dt.second())
-                        };
+                        let ts = format_time(ev.timestamp);
                         let cls = format!("eb {}", ev.event_type);
                         html! {
                             <div class="ei">
