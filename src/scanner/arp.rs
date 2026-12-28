@@ -3,12 +3,25 @@ use pnet::packet::arp::{ ArpHardwareTypes, ArpOperations, ArpPacket, MutableArpP
 use pnet::packet::ethernet::{ EtherTypes, EthernetPacket, MutableEthernetPacket };
 use pnet::packet::Packet as PnetPacket;
 use pnet::util::MacAddr;
-use std::net::{ IpAddr, Ipv4Addr };
+use std::net::{ IpAddr, Ipv4Addr, UdpSocket };
 use std::time::{ Duration, Instant };
 
 use super::hostname::resolve_hostname;
 use super::types::{ Device, ScanResult };
 use super::vendor::VendorLookup;
+
+const VIRTUAL_PREFIXES: [&str; 10] = [
+    "docker",
+    "br-",
+    "veth",
+    "virbr",
+    "vmnet",
+    "vboxnet",
+    "tun",
+    "tap",
+    "tailscale",
+    "zt",
+];
 
 struct Target {
     iface: NetworkInterface,
@@ -34,9 +47,23 @@ fn usable_target(iface: &NetworkInterface) -> Option<Target> {
     })
 }
 
+fn default_route_ip() -> Option<Ipv4Addr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    match socket.local_addr().ok()?.ip() {
+        IpAddr::V4(ip) => Some(ip),
+        IpAddr::V6(_) => None,
+    }
+}
+
 fn select_target() -> Result<Target, String> {
     let interfaces = datalink::interfaces();
-    let targets: Vec<Target> = interfaces.iter().filter_map(usable_target).collect();
+    let mut targets: Vec<Target> = interfaces.iter().filter_map(usable_target).collect();
+    let default_ip = default_route_ip();
+    targets.sort_by_key(|t| {
+        let is_virtual = VIRTUAL_PREFIXES.iter().any(|p| t.iface.name.starts_with(p));
+        (Some(t.ip) != default_ip, is_virtual)
+    });
     targets
         .into_iter()
         .next()
