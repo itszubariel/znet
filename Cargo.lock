@@ -2512,7 +2512,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "znet"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "axum",
  "chrono",
@@ -2535,7 +2535,7 @@ dependencies = [
 
 [[package]]
 name = "znet-frontend"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "chrono",
  "futures-util",
@@ -2552,7 +2552,7 @@ dependencies = [
 
 [[package]]
 name = "znet-types"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "chrono",
  "serde",

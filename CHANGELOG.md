@@ -2,7 +2,7 @@
 
 All notable changes to znet will be documented in this file.
 
-## [Unreleased]
+## [1.1.0]
 
 ### Added
 
