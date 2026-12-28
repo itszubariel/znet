@@ -1,32 +1,46 @@
-use pnet::datalink::{ self, Config, DataLinkSender, DataLinkReceiver };
+use pnet::datalink::{ self, Config, DataLinkSender, DataLinkReceiver, NetworkInterface };
 use pnet::packet::arp::{ ArpHardwareTypes, ArpOperations, ArpPacket, MutableArpPacket };
 use pnet::packet::ethernet::{ EtherTypes, EthernetPacket, MutableEthernetPacket };
 use pnet::packet::Packet as PnetPacket;
 use pnet::util::MacAddr;
-use std::net::Ipv4Addr;
+use std::net::{ IpAddr, Ipv4Addr };
 use std::time::{ Duration, Instant };
 
 use super::hostname::resolve_hostname;
 use super::types::{ Device, ScanResult };
 use super::vendor::VendorLookup;
 
-fn get_interface_info() -> Option<(datalink::NetworkInterface, Ipv4Addr, u32)> {
-    let interfaces = datalink::interfaces();
-    for iface in interfaces {
-        if iface.is_up() && !iface.is_loopback() {
-            for ip_net in &iface.ips {
-                if let std::net::IpAddr::V4(ipv4) = ip_net.ip() {
-                    let prefix_len = ip_net.prefix();
-                    if prefix_len == 0 || prefix_len >= 32 {
-                        continue;
-                    }
-                    let netmask: u32 = !((1u32 << (32 - prefix_len)) - 1);
-                    return Some((iface.clone(), ipv4, netmask));
-                }
-            }
-        }
+struct Target {
+    iface: NetworkInterface,
+    mac: MacAddr,
+    ip: Ipv4Addr,
+    prefix: u8,
+}
+
+fn usable_target(iface: &NetworkInterface) -> Option<Target> {
+    if iface.is_loopback() || (cfg!(unix) && !iface.is_up()) {
+        return None;
     }
-    None
+    let mac = iface.mac.filter(|mac| *mac != MacAddr::zero())?;
+    iface.ips.iter().find_map(|net| {
+        match net.ip() {
+            IpAddr::V4(ip) if
+                !ip.is_loopback() &&
+                !ip.is_unspecified() &&
+                (1..=30).contains(&net.prefix())
+            => Some(Target { iface: iface.clone(), mac, ip, prefix: net.prefix() }),
+            _ => None,
+        }
+    })
+}
+
+fn select_target() -> Result<Target, String> {
+    let interfaces = datalink::interfaces();
+    let targets: Vec<Target> = interfaces.iter().filter_map(usable_target).collect();
+    targets
+        .into_iter()
+        .next()
+        .ok_or_else(|| "No usable network interface found".to_string())
 }
 
 pub fn build_arp_request(sender_mac: MacAddr, sender_ip: Ipv4Addr, target_ip: Ipv4Addr) -> Vec<u8> {
@@ -97,9 +111,8 @@ fn privilege_hint() -> &'static str {
 }
 
 pub fn scan(vendor_lookup: &VendorLookup) -> Result<ScanResult, String> {
-    let (iface, local_ip, netmask) = get_interface_info().ok_or_else(||
-        "No usable network interface found".to_string()
-    )?;
+    let Target { iface, mac: local_mac, ip: local_ip, prefix } = select_target()?;
+    let netmask = u32::MAX << (32 - prefix);
 
     let target_ips = ip_to_range(local_ip, netmask);
     let target_count = target_ips.len();
@@ -123,10 +136,8 @@ pub fn scan(vendor_lookup: &VendorLookup) -> Result<ScanResult, String> {
         }
     };
 
-    let sender_mac = iface.mac.ok_or_else(|| "Interface has no MAC address".to_string())?;
-
     for target_ip in &target_ips {
-        let packet = build_arp_request(sender_mac, local_ip, *target_ip);
+        let packet = build_arp_request(local_mac, local_ip, *target_ip);
         if let Some(Err(e)) = tx.send_to(&packet, None) {
             tracing::warn!("Failed to send ARP to {}: {}", target_ip, e);
         }
