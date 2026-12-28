@@ -12,7 +12,10 @@ struct Cli {
 #[derive(Subcommand)]
 enum Commands {
     #[command(about = "One-shot scan of the local network, prints device table")]
-    Scan,
+    Scan {
+        #[arg(long, help = "Print the result as JSON")]
+        json: bool,
+    },
     #[command(about = "Run continuous scan loop and serve live web dashboard")]
     Serve {
         #[arg(long, default_value_t = 3000, help = "Dashboard port")]
@@ -41,7 +44,7 @@ async fn main() {
         .init();
 
     match Cli::parse().command {
-        Commands::Scan => cli::run_scan(),
+        Commands::Scan { json } => cli::run_scan(json),
         Commands::Serve { port, interval } => {
             cli::run_serve(port, interval).await;
         }

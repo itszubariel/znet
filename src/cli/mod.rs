@@ -4,9 +4,16 @@ use std::path::PathBuf;
 
 use crate::scanner;
 
-pub fn run_scan() {
+pub fn run_scan(json: bool) {
     let result = scanner::scan().unwrap_or_else(|e| fail(&e));
-    table::print_scan_result(&result);
+    if json {
+        match serde_json::to_string_pretty(&result) {
+            Ok(out) => println!("{}", out),
+            Err(e) => fail(&e.to_string()),
+        }
+    } else {
+        table::print_scan_result(&result);
+    }
 }
 
 pub async fn run_serve(port: u16, interval: u64) {
