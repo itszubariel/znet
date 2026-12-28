@@ -11,13 +11,18 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// One-shot scan of the local network, prints device table
+    #[command(about = "One-shot scan of the local network, prints device table")]
     Scan,
-    /// Run continuous scan loop and serve live web dashboard
+    #[command(about = "Run continuous scan loop and serve live web dashboard")]
     Serve {
-        #[arg(long, default_value_t = 3000)]
+        #[arg(long, default_value_t = 3000, help = "Dashboard port")]
         port: u16,
-        #[arg(long, default_value_t = 5)]
+        #[arg(
+            long,
+            default_value_t = 5,
+            value_parser = clap::value_parser!(u64).range(1..=86400),
+            help = "Seconds to wait between scans"
+        )]
         interval: u64,
     },
 }
@@ -35,9 +40,7 @@ async fn main() {
         )
         .init();
 
-    let cli = Cli::parse();
-
-    match cli.command {
+    match Cli::parse().command {
         Commands::Scan => cli::run_scan(),
         Commands::Serve { port, interval } => {
             cli::run_serve(port, interval).await;
