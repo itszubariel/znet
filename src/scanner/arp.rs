@@ -14,6 +14,10 @@ use super::types::{ Device, ScanResult };
 use super::vendor::VendorLookup;
 
 const MIN_PREFIX: u8 = 16;
+const SEND_PASSES: usize = 2;
+const PASS_GAP: Duration = Duration::from_millis(500);
+const BURST_SIZE: usize = 64;
+const BURST_GAP: Duration = Duration::from_millis(5);
 const REPLY_WAIT: Duration = Duration::from_secs(2);
 const READ_TIMEOUT: Duration = Duration::from_millis(200);
 const HOSTNAME_TIMEOUT: Duration = Duration::from_secs(3);
@@ -197,6 +201,7 @@ pub fn scan(vendor_lookup: &VendorLookup) -> Result<ScanResult, String> {
 
     let config = Config {
         read_timeout: Some(READ_TIMEOUT),
+        promiscuous: cfg!(windows),
         ..Default::default()
     };
     let (mut tx, rx) = match datalink::channel(&iface, config) {
@@ -213,11 +218,28 @@ pub fn scan(vendor_lookup: &VendorLookup) -> Result<ScanResult, String> {
     let (_stop_guard, stop_rx) = mpsc::channel();
     std::thread::spawn(move || read_replies(rx, reply_tx, stop_rx));
 
-    for target_ip in &target_ips {
-        let packet = build_arp_request(local_mac, local_ip, *target_ip);
-        if let Some(Err(e)) = tx.send_to(&packet, None) {
-            tracing::warn!("Failed to send ARP to {}: {}", target_ip, e);
+    let mut send_errors = 0;
+    let mut last_error = None;
+    for pass in 0..SEND_PASSES {
+        if pass > 0 {
+            std::thread::sleep(PASS_GAP);
         }
+        for burst in target_ips.chunks(BURST_SIZE) {
+            for target_ip in burst {
+                let packet = build_arp_request(local_mac, local_ip, *target_ip);
+                if let Some(Err(e)) = tx.send_to(&packet, None) {
+                    send_errors += 1;
+                    last_error = Some(e);
+                }
+            }
+            std::thread::sleep(BURST_GAP);
+        }
+    }
+    if let Some(e) = last_error {
+        if send_errors == target_ips.len() * SEND_PASSES {
+            return Err(format!("Failed to send ARP requests on {}: {}", iface.name, e));
+        }
+        tracing::warn!("{} ARP requests failed to send, last error: {}", send_errors, e);
     }
 
     let mut found: BTreeMap<MacAddr, Ipv4Addr> = BTreeMap::new();
