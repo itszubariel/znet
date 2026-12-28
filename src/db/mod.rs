@@ -62,7 +62,11 @@ impl Database {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?5)
                  ON CONFLICT(mac) DO UPDATE SET
                      ip = excluded.ip,
-                     hostname = excluded.hostname,
+                     hostname = CASE excluded.hostname
+                         WHEN 'Unknown' THEN hostname
+                         ELSE excluded.hostname
+                     END,
+                     vendor = excluded.vendor,
                      last_seen = excluded.last_seen",
                 params![device.mac, device.ip, device.hostname, device.vendor, now]
             )
