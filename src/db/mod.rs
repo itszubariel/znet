@@ -37,7 +37,9 @@ impl Database {
                     vendor TEXT NOT NULL,
                     event_type TEXT NOT NULL,
                     timestamp TEXT NOT NULL
-                );"
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_events_mac ON events (mac, id);"
             )
             .map_err(|e| format!("Failed to init schema: {}", e))?;
         Ok(())
@@ -110,7 +112,7 @@ impl Database {
         let filter = if mac.is_some() { "WHERE mac = ?2" } else { "" };
         let sql = format!(
             "SELECT mac, ip, hostname, vendor, event_type, timestamp FROM events
-             {} ORDER BY timestamp DESC LIMIT ?1",
+             {} ORDER BY id DESC LIMIT ?1",
             filter
         );
         let mut stmt = self.conn.prepare(&sql).map_err(|e| format!("Query failed: {}", e))?;
