@@ -21,7 +21,6 @@ cd "$SCRIPT_DIR"
 
 echo "Building WASM frontend..."
 wasm-pack build --target web --out-dir dist frontend/
-cp frontend/style.css frontend/dist/style.css
 
 echo "Building backend..."
 cargo build --release

@@ -1,5 +1,3 @@
-# znet installer for Windows (Run PowerShell as Administrator)
-
 $ErrorActionPreference = "Stop"
 
 Write-Host "znet installer for Windows" -ForegroundColor Cyan
@@ -25,7 +23,6 @@ Set-Location $scriptDir
 
 Write-Host "Building WASM frontend..."
 wasm-pack build --target web --out-dir dist frontend/
-Copy-Item "frontend\style.css" "frontend\dist\style.css"
 
 Write-Host "Building backend..."
 cargo build --release
