@@ -2,6 +2,37 @@
 
 All notable changes to znet will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- `--interface` for `scan` and `serve`, `--host` for `serve`, and `--json` for `scan`
+- Dashboard shows scan errors, reconnects by itself, loads past events, and fits small screens
+- Devices using a randomized MAC address are labelled as such
+
+### Changed
+
+- The dashboard listens on `127.0.0.1` by default; use `--host 0.0.0.0` to expose it
+- The dashboard is embedded in the binary, so `znet serve` works from any folder
+- A device must miss three scans in a row before it counts as gone
+- The interface with the default route is scanned instead of the first one found
+- Logs go to stderr
+- WebSocket messages are now `snapshot`, `devices`, `event`, and `error`
+
+### Fixed
+
+- Installers did not produce a working dashboard
+- Windows never found a network interface
+- Slow hostname lookups made scans miss devices
+- Returning devices were not saved to the event history
+- The timeline only showed the latest event, and showed times in UTC
+- The dashboard crashed in very small windows and did not follow window resizing
+- `last_seen` was set to the time a device was declared gone
+- A failed hostname lookup overwrote a known hostname
+- Vendor names containing quotes were cut short
+- Devices were sorted by IP as text
+- Other websites could read the live device feed through the browser
+
 ## [1.0.0] - 2026-08-22
 
 ### Added
