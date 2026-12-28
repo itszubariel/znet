@@ -1,3 +1,4 @@
+mod assets;
 pub mod tracker;
 
 use axum::{
@@ -15,7 +16,6 @@ use std::path::PathBuf;
 use std::sync::{ Arc, Mutex, MutexGuard };
 use std::time::Duration;
 use tokio::sync::broadcast;
-use tower_http::services::{ ServeDir, ServeFile };
 
 use crate::db::Database;
 use crate::scanner::types::{ Device, DeviceEvent, DeviceRecord, ScanResult, ServerMessage };
@@ -117,13 +117,15 @@ fn encode(message: &ServerMessage) -> String {
 }
 
 pub fn router(state: AppState) -> Router {
-    let dist_path = PathBuf::from("frontend/dist");
     Router::new()
+        .route("/", get(assets::index))
+        .route("/index.html", get(assets::index))
+        .route("/style.css", get(assets::style))
+        .route("/znet_frontend.js", get(assets::script))
+        .route("/znet_frontend_bg.wasm", get(assets::wasm))
         .route("/api/devices", get(get_devices))
         .route("/api/events", get(get_events))
         .route("/ws", get(ws_handler))
-        .route_service("/", ServeFile::new(dist_path.join("index.html")))
-        .fallback_service(ServeDir::new(dist_path))
         .with_state(state)
 }
 
