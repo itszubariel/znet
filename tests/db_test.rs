@@ -215,3 +215,18 @@ fn upsert_preserves_first_seen() {
         "last_seen should be refreshed on re-upsert"
     );
 }
+
+#[test]
+fn devices_sorted_numerically_by_ip() {
+    let db = make_db("numeric_sort");
+    for (mac, ip) in [("a", "192.168.1.100"), ("b", "192.168.1.20"), ("c", "192.168.1.3")] {
+        db.upsert_device(&make_device(mac, ip, "h", "v")).unwrap();
+    }
+    let ips: Vec<String> = db
+        .get_all_devices()
+        .unwrap()
+        .into_iter()
+        .map(|d| d.ip)
+        .collect();
+    assert_eq!(ips, ["192.168.1.3", "192.168.1.20", "192.168.1.100"]);
+}

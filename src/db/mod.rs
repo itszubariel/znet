@@ -1,6 +1,6 @@
 use rusqlite::{ Connection, Row, params };
 use chrono::{ DateTime, Utc };
-use crate::scanner::types::{ Device, DeviceEvent, DeviceRecord };
+use crate::scanner::types::{ ip_sort_key, Device, DeviceEvent, DeviceRecord };
 use std::path::Path;
 
 pub struct Database {
@@ -95,12 +95,13 @@ impl Database {
 
     pub fn get_all_devices(&self) -> Result<Vec<DeviceRecord>, String> {
         let mut stmt = self.conn
-            .prepare("SELECT mac, ip, hostname, vendor, first_seen, last_seen FROM devices ORDER BY ip")
+            .prepare("SELECT mac, ip, hostname, vendor, first_seen, last_seen FROM devices")
             .map_err(|e| format!("Query failed: {}", e))?;
-        let devices = stmt
+        let mut devices = stmt
             .query_map([], parse_record)
             .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
             .map_err(|e| format!("Read devices failed: {}", e))?;
+        devices.sort_by_key(|d| ip_sort_key(&d.ip));
         Ok(devices)
     }
 
