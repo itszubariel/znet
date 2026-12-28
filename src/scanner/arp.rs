@@ -84,6 +84,18 @@ pub fn parse_arp_reply(packet: &[u8]) -> Option<(Ipv4Addr, MacAddr)> {
     Some((arp.get_sender_proto_addr(), arp.get_sender_hw_addr()))
 }
 
+fn privilege_hint() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "Try: sudo setcap cap_net_raw+ep $(which znet)\n       Or run with: sudo znet scan"
+    } else if cfg!(target_os = "macos") {
+        "Run with: sudo znet scan"
+    } else if cfg!(target_os = "windows") {
+        "Run as Administrator, or install Npcap from https://npcap.com"
+    } else {
+        "Run with elevated privileges"
+    }
+}
+
 pub fn scan(vendor_lookup: &VendorLookup) -> Result<ScanResult, String> {
     let (iface, local_ip, netmask) = get_interface_info().ok_or_else(||
         "No usable network interface found".to_string()
@@ -107,16 +119,7 @@ pub fn scan(vendor_lookup: &VendorLookup) -> Result<ScanResult, String> {
             return Err("Unsupported channel type".to_string());
         }
         Err(e) => {
-            let hint = if cfg!(target_os = "linux") {
-                "Try: sudo setcap cap_net_raw+ep $(which znet)\n       Or run with: sudo znet scan"
-            } else if cfg!(target_os = "macos") {
-                "Run with: sudo znet scan"
-            } else if cfg!(target_os = "windows") {
-                "Run as Administrator, or install Npcap from https://npcap.com"
-            } else {
-                "Run with elevated privileges"
-            };
-            return Err(format!("Failed to open datalink channel: {}. {}", e, hint));
+            return Err(format!("Failed to open datalink channel: {}. {}", e, privilege_hint()));
         }
     };
 
