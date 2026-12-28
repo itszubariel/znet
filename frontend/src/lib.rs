@@ -12,6 +12,7 @@ const NODE_COLOR: &str = "#3fb950";
 const SELF_COLOR: &str = "#58a6ff";
 const EDGE_COLOR: &str = "#30363d";
 const TEXT_COLOR: &str = "#c5cdd9";
+const MARGIN: f64 = 40.0;
 
 struct GraphNode {
     mac: String,
@@ -114,8 +115,8 @@ impl GraphState {
             self.nodes[i].vy *= 0.94;
             self.nodes[i].x += self.nodes[i].vx;
             self.nodes[i].y += self.nodes[i].vy;
-            self.nodes[i].x = self.nodes[i].x.clamp(40.0, self.w - 40.0);
-            self.nodes[i].y = self.nodes[i].y.clamp(40.0, self.h - 40.0);
+            self.nodes[i].x = self.nodes[i].x.clamp(MARGIN, (self.w - MARGIN).max(MARGIN));
+            self.nodes[i].y = self.nodes[i].y.clamp(MARGIN, (self.h - MARGIN).max(MARGIN));
             self.nodes[i].a += (self.nodes[i].ta - self.nodes[i].a) * 0.08;
         }
         self.nodes.retain(|n| !(n.removed && n.a < 0.01));
