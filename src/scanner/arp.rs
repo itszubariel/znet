@@ -67,8 +67,25 @@ fn default_route_ip() -> Option<Ipv4Addr> {
     }
 }
 
-fn select_target() -> Result<Target, String> {
+fn select_target(requested: Option<&str>) -> Result<Target, String> {
     let interfaces = datalink::interfaces();
+
+    if let Some(name) = requested {
+        let iface = interfaces
+            .iter()
+            .find(|i| i.name == name || (!i.description.is_empty() && i.description == name))
+            .ok_or_else(|| {
+                let names: Vec<_> = interfaces
+                    .iter()
+                    .map(|i| i.name.as_str())
+                    .collect();
+                format!("Interface '{}' not found. Available: {}", name, names.join(", "))
+            })?;
+        return usable_target(iface).ok_or_else(||
+            format!("Interface '{}' is down or has no usable IPv4 network", name)
+        );
+    }
+
     let mut targets: Vec<Target> = interfaces.iter().filter_map(usable_target).collect();
     let default_ip = default_route_ip();
     targets.sort_by_key(|t| {
@@ -179,12 +196,12 @@ fn privilege_hint() -> &'static str {
     }
 }
 
-pub fn scan(vendor_lookup: &VendorLookup) -> Result<ScanResult, String> {
-    let Target { iface, mac: local_mac, ip: local_ip, prefix } = select_target()?;
+pub fn scan(vendor_lookup: &VendorLookup, interface: Option<&str>) -> Result<ScanResult, String> {
+    let Target { iface, mac: local_mac, ip: local_ip, prefix } = select_target(interface)?;
     if prefix < MIN_PREFIX {
         return Err(
             format!(
-                "Network {}/{} on {} is too large to scan (limit is /{})",
+                "Network {}/{} on {} is too large to scan (limit is /{}). Pick another with --interface",
                 local_ip,
                 prefix,
                 iface.name,

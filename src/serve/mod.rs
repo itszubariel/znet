@@ -132,6 +132,7 @@ pub fn router(state: AppState) -> Router {
 pub async fn run(
     port: u16,
     scan_interval: u64,
+    interface: Option<String>,
     db_path: PathBuf
 ) -> Result<(), String> {
     let state = AppState::new(Database::open(&db_path)?)?;
@@ -142,16 +143,17 @@ pub async fn run(
         .map_err(|e| format!("Failed to bind {}: {}", addr, e))?;
     tracing::info!("Dashboard at http://localhost:{}", port);
 
-    tokio::spawn(run_scan_loop(state.clone(), Duration::from_secs(scan_interval)));
+    tokio::spawn(run_scan_loop(state.clone(), interface, Duration::from_secs(scan_interval)));
 
     axum::serve(listener, router(state)).await.map_err(|e| format!("Server error: {}", e))
 }
 
-async fn run_scan_loop(state: AppState, interval: Duration) {
+async fn run_scan_loop(state: AppState, interface: Option<String>, interval: Duration) {
     loop {
         let state = state.clone();
+        let interface = interface.clone();
         let scan = tokio::task::spawn_blocking(move || {
-            state.handle_scan(crate::scanner::scan());
+            state.handle_scan(crate::scanner::scan(interface.as_deref()));
         });
         if let Err(e) = scan.await {
             tracing::error!("Scan task crashed: {}", e);

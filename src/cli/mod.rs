@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use crate::scanner;
 
-pub fn run_scan(json: bool) {
-    let result = scanner::scan().unwrap_or_else(|e| fail(&e));
+pub fn run_scan(interface: Option<&str>, json: bool) {
+    let result = scanner::scan(interface).unwrap_or_else(|e| fail(&e));
     if json {
         match serde_json::to_string_pretty(&result) {
             Ok(out) => println!("{}", out),
@@ -16,11 +16,11 @@ pub fn run_scan(json: bool) {
     }
 }
 
-pub async fn run_serve(port: u16, interval: u64) {
+pub async fn run_serve(port: u16, interval: u64, interface: Option<String>) {
     let db_path = data_dir().unwrap_or_else(|e| fail(&e)).join("znet.db");
     tracing::info!("Database: {}", db_path.display());
 
-    if let Err(e) = crate::serve::run(port, interval, db_path).await {
+    if let Err(e) = crate::serve::run(port, interval, interface, db_path).await {
         fail(&e);
     }
 }

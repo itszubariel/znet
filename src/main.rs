@@ -13,6 +13,8 @@ struct Cli {
 enum Commands {
     #[command(about = "One-shot scan of the local network, prints device table")]
     Scan {
+        #[arg(long, help = "Network interface to scan (default: the one with the default route)")]
+        interface: Option<String>,
         #[arg(long, help = "Print the result as JSON")]
         json: bool,
     },
@@ -27,6 +29,8 @@ enum Commands {
             help = "Seconds to wait between scans"
         )]
         interval: u64,
+        #[arg(long, help = "Network interface to scan (default: the one with the default route)")]
+        interface: Option<String>,
     },
 }
 
@@ -44,9 +48,9 @@ async fn main() {
         .init();
 
     match Cli::parse().command {
-        Commands::Scan { json } => cli::run_scan(json),
-        Commands::Serve { port, interval } => {
-            cli::run_serve(port, interval).await;
+        Commands::Scan { interface, json } => cli::run_scan(interface.as_deref(), json),
+        Commands::Serve { port, interval, interface } => {
+            cli::run_serve(port, interval, interface).await;
         }
     }
 }

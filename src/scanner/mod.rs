@@ -11,6 +11,6 @@ pub static VENDOR_DB: Lazy<vendor::VendorLookup> = Lazy::new(|| {
     vendor::VendorLookup::from_oui_csv(csv)
 });
 
-pub fn scan() -> Result<ScanResult, String> {
-    arp::scan(&VENDOR_DB)
+pub fn scan(interface: Option<&str>) -> Result<ScanResult, String> {
+    arp::scan(&VENDOR_DB, interface)
 }
