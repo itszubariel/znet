@@ -95,14 +95,6 @@ impl Database {
         Ok(())
     }
 
-    pub fn mark_device_offline(&self, mac: &str) -> Result<(), String> {
-        let now = Utc::now().to_rfc3339();
-        self.conn
-            .execute("UPDATE devices SET last_seen = ?2 WHERE mac = ?1", params![mac, now])
-            .map_err(|e| format!("Mark offline failed: {}", e))?;
-        Ok(())
-    }
-
     pub fn get_device(&self, mac: &str) -> Result<Option<Device>, String> {
         self.conn
             .query_row(

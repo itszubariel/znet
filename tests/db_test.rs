@@ -155,29 +155,6 @@ fn events_limit() {
 }
 
 #[test]
-fn mark_device_offline() {
-    let db = make_db("mark_offline");
-    let device = make_device("AA:BB:CC:00:00:01", "192.168.1.36", "sleeper", "Samsung");
-    db.upsert_device(&device).expect("upsert should succeed");
-
-    let before: Vec<DeviceRecord> = db.get_all_devices().expect("get_all_devices should succeed");
-    assert_eq!(before.len(), 1);
-    let first_seen_before = before[0].last_seen;
-
-    std::thread::sleep(std::time::Duration::from_millis(10));
-
-    db.mark_device_offline(&device.mac).expect("mark_device_offline should succeed");
-
-    let after: Vec<DeviceRecord> = db.get_all_devices().expect("get_all_devices should succeed");
-    assert_eq!(after.len(), 1);
-    assert!(
-        after[0].last_seen > first_seen_before,
-        "last_seen should be updated after mark_device_offline"
-    );
-    assert_eq!(after[0].first_seen, before[0].first_seen);
-}
-
-#[test]
 fn get_all_devices_empty() {
     let db = make_db("empty_devices");
     let devices: Vec<DeviceRecord> = db.get_all_devices().expect("get_all_devices should succeed");
@@ -217,21 +194,6 @@ fn upsert_preserves_first_seen() {
 }
 
 #[test]
-fn devices_sorted_numerically_by_ip() {
-    let db = make_db("numeric_sort");
-    for (mac, ip) in [("a", "192.168.1.100"), ("b", "192.168.1.20"), ("c", "192.168.1.3")] {
-        db.upsert_device(&make_device(mac, ip, "h", "v")).unwrap();
-    }
-    let ips: Vec<String> = db
-        .get_all_devices()
-        .unwrap()
-        .into_iter()
-        .map(|d| d.ip)
-        .collect();
-    assert_eq!(ips, ["192.168.1.3", "192.168.1.20", "192.168.1.100"]);
-}
-
-#[test]
 fn failed_lookup_keeps_known_hostname() {
     let db = make_db("keep_hostname");
     let mac = "aa:bb:cc:00:00:03";
@@ -248,6 +210,21 @@ fn failed_lookup_keeps_known_hostname() {
 fn get_device_missing_returns_none() {
     let db = make_db("missing_device");
     assert_eq!(db.get_device("aa:bb:cc:00:00:04").unwrap(), None);
+}
+
+#[test]
+fn devices_sorted_numerically_by_ip() {
+    let db = make_db("numeric_sort");
+    for (mac, ip) in [("a", "192.168.1.100"), ("b", "192.168.1.20"), ("c", "192.168.1.3")] {
+        db.upsert_device(&make_device(mac, ip, "h", "v")).unwrap();
+    }
+    let ips: Vec<String> = db
+        .get_all_devices()
+        .unwrap()
+        .into_iter()
+        .map(|d| d.ip)
+        .collect();
+    assert_eq!(ips, ["192.168.1.3", "192.168.1.20", "192.168.1.100"]);
 }
 
 #[test]

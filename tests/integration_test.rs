@@ -161,26 +161,3 @@ fn ip_range_matches_subnet_size() {
 
     assert!(!r24.contains(&ip), "own IP must never be scanned");
 }
-
-#[test]
-fn db_mark_offline_and_rejoin() {
-    let db = make_db("mark_rejoin");
-    let device = make_device("DD:DD:DD:00:00:01", "192.168.1.40");
-
-    db.upsert_device(&device).expect("upsert failed");
-    assert_eq!(db.get_all_devices().expect("query failed").len(), 1);
-    let first_seen = db.get_all_devices().expect("query failed")[0].first_seen;
-
-    std::thread::sleep(std::time::Duration::from_millis(10));
-    db.mark_device_offline(&device.mac).expect("mark_offline failed");
-    let offline = &db.get_all_devices().expect("query failed")[0];
-    assert_eq!(offline.first_seen, first_seen);
-    assert!(offline.last_seen > first_seen);
-    let offline_last_seen = offline.last_seen;
-
-    std::thread::sleep(std::time::Duration::from_millis(10));
-    db.upsert_device(&device).expect("rejoin upsert failed");
-    let rejoined = &db.get_all_devices().expect("query failed")[0];
-    assert_eq!(rejoined.first_seen, first_seen, "first_seen must survive rejoin");
-    assert!(rejoined.last_seen > offline_last_seen, "rejoin must refresh last_seen");
-}
