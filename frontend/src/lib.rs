@@ -1,24 +1,30 @@
 use std::cell::RefCell;
 use std::rc::Rc;
+
+use chrono::{ DateTime, Local, Utc };
+use futures_util::StreamExt;
+use gloo_net::websocket::{ futures::WebSocket, Message };
+use gloo_timers::future::TimeoutFuture;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
-use web_sys::{ CanvasRenderingContext2d, HtmlCanvasElement, MessageEvent, WebSocket };
+use web_sys::{ CanvasRenderingContext2d, HtmlCanvasElement };
 use yew::prelude::*;
-use chrono::{ DateTime, Local, Utc };
 
-use znet_types::DeviceEvent;
+use znet_types::{ Device, DeviceEvent, ServerMessage };
 
 const NODE_COLOR: &str = "#3fb950";
 const SELF_COLOR: &str = "#58a6ff";
 const EDGE_COLOR: &str = "#30363d";
 const TEXT_COLOR: &str = "#c5cdd9";
 const MARGIN: f64 = 40.0;
+const MAX_EVENTS: usize = 200;
+const RECONNECT_MS: u32 = 2000;
+
+type FrameCallback = Closure<dyn FnMut()>;
 
 struct GraphNode {
     mac: String,
-    ip: String,
-    hostname: String,
-    vendor: String,
+    label: String,
     x: f64,
     y: f64,
     vx: f64,
@@ -50,11 +56,22 @@ impl GraphState {
         }
     }
 
-    fn add_or_update(&mut self, mac: &str, ip: &str, hostname: &str, vendor: &str) {
-        if let Some(n) = self.nodes.iter_mut().find(|n| n.mac == mac) {
-            n.ip = ip.to_string();
-            n.hostname = hostname.to_string();
-            n.vendor = vendor.to_string();
+    fn sync(&mut self, devices: &[Device]) {
+        for n in &mut self.nodes {
+            if !devices.iter().any(|d| d.mac == n.mac) {
+                n.ta = 0.0;
+                n.removed = true;
+            }
+        }
+        for device in devices {
+            self.add_or_update(device);
+        }
+    }
+
+    fn add_or_update(&mut self, device: &Device) {
+        let label = if device.hostname != "Unknown" { &device.hostname } else { &device.ip };
+        if let Some(n) = self.nodes.iter_mut().find(|n| n.mac == device.mac) {
+            n.label = label.clone();
             n.ta = 1.0;
             n.removed = false;
             return;
@@ -62,10 +79,8 @@ impl GraphState {
         let angle = js_sys::Math::random() * std::f64::consts::PI * 2.0;
         let speed = 1.0 + js_sys::Math::random() * 2.0;
         self.nodes.push(GraphNode {
-            mac: mac.to_string(),
-            ip: ip.to_string(),
-            hostname: hostname.to_string(),
-            vendor: vendor.to_string(),
+            mac: device.mac.clone(),
+            label: label.clone(),
             x: self.w / 2.0 + (js_sys::Math::random() - 0.5) * 200.0,
             y: self.h / 2.0 + (js_sys::Math::random() - 0.5) * 200.0,
             vx: angle.cos() * speed,
@@ -75,13 +90,6 @@ impl GraphState {
             r: 6.0,
             removed: false,
         });
-    }
-
-    fn remove(&mut self, mac: &str) {
-        if let Some(n) = self.nodes.iter_mut().find(|n| n.mac == mac) {
-            n.ta = 0.0;
-            n.removed = true;
-        }
     }
 
     fn tick(&mut self) {
@@ -161,8 +169,7 @@ impl GraphState {
             ctx.set_fill_style_str(TEXT_COLOR);
             ctx.set_font("10px monospace");
             ctx.set_text_align("center");
-            let label = if n.hostname != "Unknown" { &n.hostname } else { &n.ip };
-            ctx.fill_text(label, n.x, n.y + n.r + 14.0).unwrap();
+            ctx.fill_text(&n.label, n.x, n.y + n.r + 14.0).unwrap();
         }
 
         ctx.set_global_alpha(1.0);
@@ -176,16 +183,127 @@ impl GraphState {
         ctx.set_text_align("left");
         ctx.fill_text(&count_text, 16.0, self.h - 16.0).unwrap();
     }
+}
 
-    fn device_list(&self) -> Vec<(&str, &str, &str, &str)> {
-        let mut v: Vec<_> = self.nodes
-            .iter()
-            .filter(|n| !n.removed)
-            .map(|n| (n.mac.as_str(), n.ip.as_str(), n.hostname.as_str(), n.vendor.as_str()))
-            .collect();
-        v.sort_by(|a, b| a.1.cmp(b.1));
-        v
+#[derive(Default, Clone, PartialEq)]
+struct Dashboard {
+    connected: bool,
+    devices: Vec<Device>,
+    events: Vec<DeviceEvent>,
+    error: Option<String>,
+}
+
+enum Action {
+    Received(ServerMessage),
+    Disconnected,
+}
+
+impl Reducible for Dashboard {
+    type Action = Action;
+
+    fn reduce(self: Rc<Self>, action: Action) -> Rc<Self> {
+        let mut next = (*self).clone();
+        match action {
+            Action::Received(ServerMessage::Snapshot { devices, events, error }) => {
+                next = Dashboard { connected: true, devices, events, error };
+            }
+            Action::Received(ServerMessage::Devices { devices }) => {
+                next.devices = devices;
+                next.error = None;
+            }
+            Action::Received(ServerMessage::Event { event }) => {
+                next.events.insert(0, event);
+                next.events.truncate(MAX_EVENTS);
+            }
+            Action::Received(ServerMessage::Error { message }) => {
+                next.error = Some(message);
+            }
+            Action::Disconnected => {
+                next.connected = false;
+            }
+        }
+        Rc::new(next)
     }
+}
+
+fn websocket_url() -> String {
+    let location = web_sys::window().unwrap().location();
+    let secure = location.protocol().is_ok_and(|p| p == "https:");
+    let scheme = if secure { "wss" } else { "ws" };
+    format!("{}://{}/ws", scheme, location.host().unwrap())
+}
+
+async fn receive_updates(
+    graph: Rc<RefCell<GraphState>>,
+    state: UseReducerDispatcher<Dashboard>
+) {
+    let url = websocket_url();
+    loop {
+        if let Ok(mut socket) = WebSocket::open(&url) {
+            while let Some(Ok(message)) = socket.next().await {
+                let Message::Text(text) = message else {
+                    continue;
+                };
+                let Ok(update) = serde_json::from_str::<ServerMessage>(&text) else {
+                    continue;
+                };
+                if
+                    let ServerMessage::Snapshot { devices, .. } | ServerMessage::Devices { devices } =
+                        &update
+                {
+                    graph.borrow_mut().sync(devices);
+                }
+                state.dispatch(Action::Received(update));
+            }
+        }
+        state.dispatch(Action::Disconnected);
+        TimeoutFuture::new(RECONNECT_MS).await;
+    }
+}
+
+fn fit_canvas(canvas: &HtmlCanvasElement, ctx: &CanvasRenderingContext2d, graph: &mut GraphState) {
+    let dpr = web_sys::window().unwrap().device_pixel_ratio();
+    let w = canvas.client_width() as f64;
+    let h = canvas.client_height() as f64;
+    let pixel_w = (w * dpr) as u32;
+    let pixel_h = (h * dpr) as u32;
+    if canvas.width() != pixel_w || canvas.height() != pixel_h {
+        canvas.set_width(pixel_w);
+        canvas.set_height(pixel_h);
+    }
+    ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0).unwrap();
+    graph.w = w;
+    graph.h = h;
+}
+
+fn request_frame(callback: &FrameCallback) {
+    web_sys::window()
+        .unwrap()
+        .request_animation_frame(callback.as_ref().unchecked_ref())
+        .unwrap();
+}
+
+fn animate(canvas: HtmlCanvasElement, graph: Rc<RefCell<GraphState>>) {
+    let ctx: CanvasRenderingContext2d = canvas
+        .get_context("2d")
+        .unwrap()
+        .unwrap()
+        .unchecked_into();
+    let frame: Rc<RefCell<Option<FrameCallback>>> = Rc::new(RefCell::new(None));
+    let next_frame = frame.clone();
+    let draw_frame = FrameCallback::new(move || {
+        {
+            let mut g = graph.borrow_mut();
+            fit_canvas(&canvas, &ctx, &mut g);
+            g.tick();
+            g.draw(&ctx);
+        }
+        if let Some(callback) = next_frame.borrow().as_ref() {
+            request_frame(callback);
+        }
+    });
+    request_frame(&draw_frame);
+    *frame.borrow_mut() = Some(draw_frame);
 }
 
 fn format_time(timestamp: DateTime<Utc>) -> String {
@@ -198,232 +316,74 @@ fn format_time(timestamp: DateTime<Utc>) -> String {
     local.format(format).to_string()
 }
 
+fn device_card(device: &Device) -> Html {
+    html! {
+        <div class="di" key={device.mac.clone()}>
+            <div class="ip">{&device.ip}</div>
+            <div class="mt">
+                <span class="vn">{&device.vendor}</span>
+                {" · "}
+                {&device.mac}
+                if device.hostname != "Unknown" {
+                    <br/>
+                    {&device.hostname}
+                }
+            </div>
+        </div>
+    }
+}
+
+fn event_row(event: &DeviceEvent) -> Html {
+    let name = if event.hostname != "Unknown" { &event.hostname } else { &event.vendor };
+    html! {
+        <div class="ei">
+            <span class={classes!("eb", event.event_type.clone())}>{&event.event_type}</span>
+            <span class="et">{format_time(event.timestamp)}</span>
+            <span class="eh">{name}</span>
+            <span class="eip">{&event.ip}</span>
+        </div>
+    }
+}
+
 #[function_component(App)]
 fn app() -> Html {
-    let graph = use_state(|| Rc::new(RefCell::new(GraphState::new())));
-    let connected = use_state(|| false);
-    let events = use_state(Vec::<DeviceEvent>::new);
-    let graph_rev = use_state(|| 0u32);
+    let state = use_reducer(Dashboard::default);
+    let canvas = use_node_ref();
 
     {
-        let graph = graph.clone();
-        let connected = connected.clone();
-        let events = events.clone();
-        let graph_rev = graph_rev.clone();
+        let canvas = canvas.clone();
+        let dispatcher = state.dispatcher();
         use_effect_with((), move |_| {
-            let window = web_sys::window().unwrap();
-            let document = window.document().unwrap();
-
-            let canvas: HtmlCanvasElement = document
-                .get_element_by_id("cv")
-                .unwrap()
-                .unchecked_into();
-            let gp: web_sys::HtmlElement = document
-                .get_element_by_id("gp")
-                .unwrap()
-                .unchecked_into();
-
-            let resize = {
-                let canvas = canvas.clone();
-                let gp = gp.clone();
-                let graph = graph.clone();
-                let window2 = window.clone();
-                move || {
-                    let rect = gp.get_bounding_client_rect();
-                    let w = rect.width();
-                    let h = rect.height();
-                    let dpr = window2.device_pixel_ratio();
-                    canvas.set_width((w * dpr) as u32);
-                    canvas.set_height((h * dpr) as u32);
-                    canvas.style().set_property("width", &format!("{}px", w)).unwrap();
-                    canvas.style().set_property("height", &format!("{}px", h)).unwrap();
-                    let mut g = graph.borrow_mut();
-                    g.w = w;
-                    g.h = h;
-                    let ctx: CanvasRenderingContext2d = canvas
-                        .get_context("2d")
-                        .unwrap()
-                        .unwrap()
-                        .unchecked_into();
-                    ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0).unwrap();
-                }
-            };
-            resize();
-
-            let graph2 = graph.clone();
-            let anim_fn: Rc<RefCell<Option<Closure<dyn FnMut()>>>> = Rc::new(RefCell::new(None));
-            let anim_fn2 = anim_fn.clone();
-            let canvas2 = canvas.clone();
-            *anim_fn.borrow_mut() = Some(
-                Closure::wrap(
-                    Box::new(move || {
-                        {
-                            let mut g = graph2.borrow_mut();
-                            g.tick();
-                            let ctx: CanvasRenderingContext2d = canvas2
-                                .get_context("2d")
-                                .unwrap()
-                                .unwrap()
-                                .unchecked_into();
-                            g.draw(&ctx);
-                        }
-                        let window = web_sys::window().unwrap();
-                        let cb = anim_fn2.borrow();
-                        let cb_ref = cb.as_ref().unwrap();
-                        window.request_animation_frame(cb_ref.as_ref().unchecked_ref()).unwrap();
-                    }) as Box<dyn FnMut()>
-                )
-            );
-            {
-                let cb = anim_fn.borrow();
-                let cb_ref = cb.as_ref().unwrap();
-                window.request_animation_frame(cb_ref.as_ref().unchecked_ref()).unwrap();
+            let graph = Rc::new(RefCell::new(GraphState::new()));
+            if let Some(canvas) = canvas.cast::<HtmlCanvasElement>() {
+                animate(canvas, graph.clone());
             }
-
-            let ws_url = format!("ws://{}/ws", window.location().host().unwrap());
-            let ws = WebSocket::new(&ws_url).unwrap();
-
-            let graph4 = graph.clone();
-            let events2 = events.clone();
-            let graph_rev2 = graph_rev.clone();
-            let onmessage_callback = Closure::<dyn FnMut(_)>::wrap(
-                Box::new(move |e: MessageEvent| {
-                    let data = e.data().as_string().unwrap();
-                    let v: serde_json::Value = serde_json::from_str(&data).unwrap();
-                    let msg_type = v["type"].as_str().unwrap_or("");
-                    match msg_type {
-                        "snapshot" => {
-                            if let Some(devices) = v["devices"].as_array() {
-                                let mut g = graph4.borrow_mut();
-                                for d in devices {
-                                    let mac = d["mac"].as_str().unwrap_or("");
-                                    let ip = d["ip"].as_str().unwrap_or("");
-                                    let hostname = d["hostname"].as_str().unwrap_or("");
-                                    let vendor = d["vendor"].as_str().unwrap_or("");
-                                    g.add_or_update(mac, ip, hostname, vendor);
-                                }
-                            }
-                            graph_rev2.set(*graph_rev2 + 1);
-                        }
-                        "join" => {
-                            let device = &v["device"];
-                            let mac = device["mac"].as_str().unwrap_or("");
-                            let ip = device["ip"].as_str().unwrap_or("");
-                            let hostname = device["hostname"].as_str().unwrap_or("");
-                            let vendor = device["vendor"].as_str().unwrap_or("");
-                            graph4.borrow_mut().add_or_update(mac, ip, hostname, vendor);
-                            graph_rev2.set(*graph_rev2 + 1);
-                            let ev: DeviceEvent = serde_json
-                                ::from_value(device.clone())
-                                .unwrap_or(DeviceEvent {
-                                    mac: mac.to_string(),
-                                    ip: ip.to_string(),
-                                    hostname: hostname.to_string(),
-                                    vendor: vendor.to_string(),
-                                    event_type: "join".to_string(),
-                                    timestamp: chrono::Utc::now(),
-                                });
-                            let mut evs = (*events2).clone();
-                            evs.insert(0, ev);
-                            if evs.len() > 200 {
-                                evs.truncate(200);
-                            }
-                            events2.set(evs);
-                        }
-                        "leave" => {
-                            let device = &v["device"];
-                            let mac = device["mac"].as_str().unwrap_or("");
-                            let ip = device["ip"].as_str().unwrap_or("");
-                            let hostname = device["hostname"].as_str().unwrap_or("");
-                            let vendor = device["vendor"].as_str().unwrap_or("");
-                            graph4.borrow_mut().remove(mac);
-                            graph_rev2.set(*graph_rev2 + 1);
-                            let ev = DeviceEvent {
-                                mac: mac.to_string(),
-                                ip: ip.to_string(),
-                                hostname: hostname.to_string(),
-                                vendor: vendor.to_string(),
-                                event_type: "leave".to_string(),
-                                timestamp: chrono::Utc::now(),
-                            };
-                            let mut evs = (*events2).clone();
-                            evs.insert(0, ev);
-                            if evs.len() > 200 {
-                                evs.truncate(200);
-                            }
-                            events2.set(evs);
-                        }
-                        _ => {}
-                    }
-                }) as Box<dyn FnMut(_)>
-            );
-            ws.set_onmessage(Some(onmessage_callback.as_ref().unchecked_ref()));
-            onmessage_callback.forget();
-
-            let connected3 = connected.clone();
-            let onopen_callback = Closure::<dyn FnMut()>::wrap(
-                Box::new(move || {
-                    connected3.set(true);
-                }) as Box<dyn FnMut()>
-            );
-            ws.set_onopen(Some(onopen_callback.as_ref().unchecked_ref()));
-            onopen_callback.forget();
-
-            let connected4 = connected.clone();
-            let onclose_callback = Closure::<dyn FnMut()>::wrap(
-                Box::new(move || {
-                    connected4.set(false);
-                }) as Box<dyn FnMut()>
-            );
-            ws.set_onclose(Some(onclose_callback.as_ref().unchecked_ref()));
-            onclose_callback.forget();
-
-            || ()
+            wasm_bindgen_futures::spawn_local(receive_updates(graph, dispatcher));
         });
     }
 
-    let _ = *graph_rev;
-    let graph_ref = graph.borrow();
-    let device_list = graph_ref.device_list();
-    let event_list: Vec<_> = (*events).clone();
-
-    let status_class = if *connected { "dot on" } else { "dot" };
-    let status_text = if *connected { "connected" } else { "connecting..." };
+    let status_text = if state.connected { "connected" } else { "connecting..." };
 
     html! {
         <>
             <header>
                 <h1>{"znet"}</h1>
                 <span class="status">
-                    <span class={status_class}></span>
+                    <span class={classes!("dot", state.connected.then_some("on"))}></span>
                     <span>{status_text}</span>
                 </span>
             </header>
             <div class="main">
-                <div class="gp" id="gp">
-                    <canvas id="cv"></canvas>
+                <div class="gp">
+                    <canvas ref={canvas}></canvas>
                 </div>
                 <div class="sb">
                     <div class="sb-h">{"Devices"}</div>
                     <div class="dl">
-                        if device_list.is_empty() {
+                        if state.devices.is_empty() {
                             <div class="em">{"waiting for scan data..."}</div>
                         } else {
-                            { for device_list.into_iter().map(|(mac, ip, hostname, vendor)| {
-                                let hostname_str = if hostname != "Unknown" { hostname.to_string() } else { ip.to_string() };
-                                html! {
-                                    <div class="di">
-                                        <div class="ip">{ip}</div>
-                                        <div class="mt">
-                                            <span class="vn">{vendor}</span>
-                                            {" · "}
-                                            {mac}
-                                            <br/>
-                                            {hostname_str}
-                                        </div>
-                                    </div>
-                                }
-                            })}
+                            { for state.devices.iter().map(device_card) }
                         }
                     </div>
                 </div>
@@ -431,22 +391,11 @@ fn app() -> Html {
             <div class="tl">
                 <div class="tl-h">{"Timeline"}</div>
                 <div class="evlog">
-                if event_list.is_empty() {
-                    <div class="em">{"no events yet"}</div>
-                } else {
-                    { for event_list.into_iter().map(|ev| {
-                        let ts = format_time(ev.timestamp);
-                        let cls = format!("eb {}", ev.event_type);
-                        html! {
-                            <div class="ei">
-                                <span class={cls}>{&ev.event_type}</span>
-                                <span class="et">{ts}</span>
-                                <span class="eh">{if ev.hostname != "Unknown" { ev.hostname.clone() } else { "Unknown".to_string() }}</span>
-                                <span class="eip">{&ev.ip}</span>
-                            </div>
-                        }
-                    })}
-                }
+                    if state.events.is_empty() {
+                        <div class="em">{"no events yet"}</div>
+                    } else {
+                        { for state.events.iter().map(event_row) }
+                    }
                 </div>
             </div>
         </>
