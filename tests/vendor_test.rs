@@ -103,3 +103,10 @@ fn lookup_org_name_with_escaped_quotes() {
     let v = VendorLookup::from_oui_csv("MA-L,388A21,\"UAB \"\"Teltonika Telematics\"\"\",Vilnius\n");
     assert_eq!(v.lookup("38:8A:21:00:00:01"), "UAB \"Teltonika Telematics\"");
 }
+
+#[test]
+fn lookup_randomized_mac() {
+    let v = make_lookup();
+    assert_eq!(v.lookup("5a:11:22:33:44:55"), "Randomized MAC");
+    assert_eq!(v.lookup("5b:11:22:33:44:55"), "Unknown");
+}

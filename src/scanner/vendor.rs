@@ -32,8 +32,18 @@ impl VendorLookup {
         if let Some(name) = self.prefixes.get(&prefix) {
             return name.clone();
         }
+        if is_randomized(&prefix) {
+            return "Randomized MAC".to_string();
+        }
         "Unknown".to_string()
     }
+}
+
+fn is_randomized(prefix: &str) -> bool {
+    prefix
+        .get(..2)
+        .and_then(|octet| u8::from_str_radix(octet, 16).ok())
+        .is_some_and(|octet| (octet & 0b11) == 0b10)
 }
 
 fn first_field(input: &str) -> String {
