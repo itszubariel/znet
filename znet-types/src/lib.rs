@@ -1,3 +1,5 @@
+use std::net::Ipv4Addr;
+
 use chrono::{ DateTime, Utc };
 use serde::{ Deserialize, Serialize };
 
@@ -34,4 +36,8 @@ pub struct DeviceEvent {
     pub vendor: String,
     pub event_type: String,
     pub timestamp: DateTime<Utc>,
+}
+
+pub fn ip_sort_key(ip: &str) -> Option<Ipv4Addr> {
+    ip.parse().ok()
 }
