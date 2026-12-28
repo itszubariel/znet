@@ -230,3 +230,33 @@ fn devices_sorted_numerically_by_ip() {
         .collect();
     assert_eq!(ips, ["192.168.1.3", "192.168.1.20", "192.168.1.100"]);
 }
+
+#[test]
+fn failed_lookup_keeps_known_hostname() {
+    let db = make_db("keep_hostname");
+    let mac = "aa:bb:cc:00:00:03";
+    db.upsert_device(&make_device(mac, "192.168.1.38", "printer", "HP")).unwrap();
+    db.upsert_device(&make_device(mac, "192.168.1.39", "Unknown", "HP Inc")).unwrap();
+
+    let device = db.get_device(mac).unwrap().unwrap();
+    assert_eq!(device.hostname, "printer");
+    assert_eq!(device.ip, "192.168.1.39");
+    assert_eq!(device.vendor, "HP Inc");
+}
+
+#[test]
+fn get_device_missing_returns_none() {
+    let db = make_db("missing_device");
+    assert_eq!(db.get_device("aa:bb:cc:00:00:04").unwrap(), None);
+}
+
+#[test]
+fn joined_macs_follow_latest_event() {
+    let db = make_db("joined_macs");
+    let stays = make_device("a", "192.168.1.2", "h", "v");
+    let leaves = make_device("b", "192.168.1.3", "h", "v");
+    db.upsert_device(&stays).unwrap();
+    db.upsert_device(&leaves).unwrap();
+    db.record_event(&leaves, "leave").unwrap();
+    assert_eq!(db.get_joined_macs().unwrap(), ["a"]);
+}

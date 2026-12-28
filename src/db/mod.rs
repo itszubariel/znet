@@ -1,4 +1,4 @@
-use rusqlite::{ Connection, Row, params };
+use rusqlite::{ Connection, OptionalExtension, Row, Transaction, params };
 use chrono::{ DateTime, Utc };
 use crate::scanner::types::{ ip_sort_key, Device, DeviceEvent, DeviceRecord };
 use std::path::Path;
@@ -79,6 +79,10 @@ impl Database {
         Ok(was_new)
     }
 
+    pub fn transaction(&self) -> Result<Transaction<'_>, String> {
+        self.conn.unchecked_transaction().map_err(|e| format!("Begin transaction failed: {}", e))
+    }
+
     pub fn record_event(&self, device: &Device, event_type: &str) -> Result<(), String> {
         let now = Utc::now().to_rfc3339();
         self.conn
@@ -99,6 +103,19 @@ impl Database {
         Ok(())
     }
 
+    pub fn get_device(&self, mac: &str) -> Result<Option<Device>, String> {
+        self.conn
+            .query_row(
+                "SELECT mac, ip, hostname, vendor, first_seen, last_seen FROM devices
+                 WHERE mac = ?1",
+                params![mac],
+                parse_record
+            )
+            .optional()
+            .map(|record| record.map(Device::from))
+            .map_err(|e| format!("Get device failed: {}", e))
+    }
+
     pub fn get_all_devices(&self) -> Result<Vec<DeviceRecord>, String> {
         let mut stmt = self.conn
             .prepare("SELECT mac, ip, hostname, vendor, first_seen, last_seen FROM devices")
@@ -109,6 +126,20 @@ impl Database {
             .map_err(|e| format!("Read devices failed: {}", e))?;
         devices.sort_by_key(|d| ip_sort_key(&d.ip));
         Ok(devices)
+    }
+
+    pub fn get_joined_macs(&self) -> Result<Vec<String>, String> {
+        let mut stmt = self.conn
+            .prepare(
+                "SELECT mac FROM events
+                 WHERE id IN (SELECT MAX(id) FROM events GROUP BY mac) AND event_type = 'join'"
+            )
+            .map_err(|e| format!("Query failed: {}", e))?;
+        let macs = stmt
+            .query_map([], |row| row.get(0))
+            .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+            .map_err(|e| format!("Read joined devices failed: {}", e))?;
+        Ok(macs)
     }
 
     pub fn get_events(&self, mac: Option<&str>, limit: usize) -> Result<Vec<DeviceEvent>, String> {
