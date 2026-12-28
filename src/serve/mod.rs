@@ -147,7 +147,13 @@ pub async fn run(
 
 async fn run_scan_loop(state: AppState, interval: Duration) {
     loop {
-        state.handle_scan(crate::scanner::scan());
+        let state = state.clone();
+        let scan = tokio::task::spawn_blocking(move || {
+            state.handle_scan(crate::scanner::scan());
+        });
+        if let Err(e) = scan.await {
+            tracing::error!("Scan task crashed: {}", e);
+        }
         tokio::time::sleep(interval).await;
     }
 }
