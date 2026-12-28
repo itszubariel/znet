@@ -1,5 +1,5 @@
-use rusqlite::{ Connection, params };
-use chrono::Utc;
+use rusqlite::{ Connection, Row, params };
+use chrono::{ DateTime, Utc };
 use crate::scanner::types::{ Device, DeviceEvent, DeviceRecord };
 use std::path::Path;
 
@@ -93,123 +93,62 @@ impl Database {
         Ok(())
     }
 
-    pub fn get_current_devices(&self) -> Result<Vec<DeviceRecord>, String> {
-        let mut stmt = self.conn
-            .prepare(
-                "SELECT mac, ip, hostname, vendor, first_seen, last_seen FROM devices
-                 WHERE mac NOT IN (SELECT mac FROM events WHERE event_type = 'leave'
-                 AND timestamp > last_seen)
-                 OR mac IN (SELECT mac FROM events WHERE event_type = 'join'
-                 AND timestamp > (SELECT COALESCE(MAX(timestamp), '') FROM events
-                 WHERE event_type = 'leave' AND mac = devices.mac))
-                 ORDER BY ip"
-            )
-            .map_err(|e| format!("Query failed: {}", e))?;
-
-        let rows = stmt
-            .query_map([], |row| {
-                Ok(DeviceRecord {
-                    mac: row.get(0)?,
-                    ip: row.get(1)?,
-                    hostname: row.get(2)?,
-                    vendor: row.get(3)?,
-                    first_seen: chrono::DateTime
-                        ::parse_from_rfc3339(&row.get::<_, String>(4)?)
-                        .unwrap_or_default()
-                        .with_timezone(&Utc),
-                    last_seen: chrono::DateTime
-                        ::parse_from_rfc3339(&row.get::<_, String>(5)?)
-                        .unwrap_or_default()
-                        .with_timezone(&Utc),
-                })
-            })
-            .map_err(|e| format!("Query map failed: {}", e))?;
-
-        let mut devices = Vec::new();
-        for row in rows {
-            devices.push(row.map_err(|e| format!("Row read failed: {}", e))?);
-        }
-        Ok(devices)
-    }
-
     pub fn get_all_devices(&self) -> Result<Vec<DeviceRecord>, String> {
         let mut stmt = self.conn
-            .prepare(
-                "SELECT mac, ip, hostname, vendor, first_seen, last_seen FROM devices ORDER BY ip"
-            )
+            .prepare("SELECT mac, ip, hostname, vendor, first_seen, last_seen FROM devices ORDER BY ip")
             .map_err(|e| format!("Query failed: {}", e))?;
-
-        let rows = stmt
-            .query_map([], |row| {
-                Ok(DeviceRecord {
-                    mac: row.get(0)?,
-                    ip: row.get(1)?,
-                    hostname: row.get(2)?,
-                    vendor: row.get(3)?,
-                    first_seen: chrono::DateTime
-                        ::parse_from_rfc3339(&row.get::<_, String>(4)?)
-                        .unwrap_or_default()
-                        .with_timezone(&Utc),
-                    last_seen: chrono::DateTime
-                        ::parse_from_rfc3339(&row.get::<_, String>(5)?)
-                        .unwrap_or_default()
-                        .with_timezone(&Utc),
-                })
-            })
-            .map_err(|e| format!("Query map failed: {}", e))?;
-
-        let mut devices = Vec::new();
-        for row in rows {
-            devices.push(row.map_err(|e| format!("Row read failed: {}", e))?);
-        }
+        let devices = stmt
+            .query_map([], parse_record)
+            .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+            .map_err(|e| format!("Read devices failed: {}", e))?;
         Ok(devices)
     }
 
     pub fn get_events(&self, mac: Option<&str>, limit: usize) -> Result<Vec<DeviceEvent>, String> {
-        fn parse_event(row: &rusqlite::Row) -> rusqlite::Result<DeviceEvent> {
-            Ok(DeviceEvent {
-                mac: row.get(0)?,
-                ip: row.get(1)?,
-                hostname: row.get(2)?,
-                vendor: row.get(3)?,
-                event_type: row.get(4)?,
-                timestamp: chrono::DateTime
-                    ::parse_from_rfc3339(&row.get::<_, String>(5)?)
-                    .unwrap_or_default()
-                    .with_timezone(&Utc),
-            })
-        }
-
-        let mut events = Vec::new();
-
-        if let Some(m) = mac {
-            let mut stmt = self.conn
-                .prepare(
-                    "SELECT mac, ip, hostname, vendor, event_type, timestamp FROM events
-                     WHERE mac = ?1 ORDER BY timestamp DESC LIMIT ?2"
-                )
-                .map_err(|e| format!("Query failed: {}", e))?;
-            let rows = stmt
-                .query_map(params![m, limit as i64], parse_event)
-                .map_err(|e| format!("Query map failed: {}", e))?;
-            for row in rows {
-                events.push(row.map_err(|e| format!("Row read failed: {}", e))?);
-            }
-        } else {
-            let mut stmt = self.conn
-                .prepare(
-                    "SELECT mac, ip, hostname, vendor, event_type, timestamp FROM events
-                     ORDER BY timestamp DESC LIMIT ?1"
-                )
-                .map_err(|e| format!("Query failed: {}", e))?;
-            let rows = stmt
-                .query_map(params![limit as i64], parse_event)
-                .map_err(|e| format!("Query map failed: {}", e))?;
-            for row in rows {
-                events.push(row.map_err(|e| format!("Row read failed: {}", e))?);
-            }
-        }
-
-        Ok(events)
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let filter = if mac.is_some() { "WHERE mac = ?2" } else { "" };
+        let sql = format!(
+            "SELECT mac, ip, hostname, vendor, event_type, timestamp FROM events
+             {} ORDER BY timestamp DESC LIMIT ?1",
+            filter
+        );
+        let mut stmt = self.conn.prepare(&sql).map_err(|e| format!("Query failed: {}", e))?;
+        let rows = match mac {
+            Some(mac) => stmt.query_map(params![limit, mac], parse_event),
+            None => stmt.query_map(params![limit], parse_event),
+        };
+        rows.and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>()).map_err(|e|
+            format!("Read events failed: {}", e)
+        )
     }
+}
+
+fn parse_timestamp(row: &Row, index: usize) -> rusqlite::Result<DateTime<Utc>> {
+    Ok(
+        DateTime::parse_from_rfc3339(&row.get::<_, String>(index)?)
+            .unwrap_or_default()
+            .with_timezone(&Utc)
+    )
+}
+
+fn parse_record(row: &Row) -> rusqlite::Result<DeviceRecord> {
+    Ok(DeviceRecord {
+        mac: row.get(0)?,
+        ip: row.get(1)?,
+        hostname: row.get(2)?,
+        vendor: row.get(3)?,
+        first_seen: parse_timestamp(row, 4)?,
+        last_seen: parse_timestamp(row, 5)?,
+    })
+}
+
+fn parse_event(row: &Row) -> rusqlite::Result<DeviceEvent> {
+    Ok(DeviceEvent {
+        mac: row.get(0)?,
+        ip: row.get(1)?,
+        hostname: row.get(2)?,
+        vendor: row.get(3)?,
+        event_type: row.get(4)?,
+        timestamp: parse_timestamp(row, 5)?,
+    })
 }
